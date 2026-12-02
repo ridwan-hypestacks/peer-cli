@@ -14,6 +14,12 @@ These instructions apply to the `peer-cli` repo.
 - Keep tests hermetic unless a test is explicitly marked E2E.
 - `agents.peer.xyz` source lives in `zkp2p-clients/clients/agents`; this repo owns the executable runtime and generated contracts it documents.
 
+## Gates
+- The `Required` CI check must be green before merge; a failed or cancelled CI job blocks merge. Trust CI over local state for what is on a branch.
+- The pre-commit hook (husky + lint-staged, installed by `npm ci`) runs `eslint --fix` with zero warnings on staged files, using `eslint.staged.config.mjs` (lint rules plus ESLint core formatting rules), restages fixes, then, when TypeScript inputs are staged (deletions included), runs an incremental `tsc --noEmit` against a temporary snapshot of the index (`scripts/precommit-typecheck.mjs`; regression: `scripts/precommit-regression.sh`). Never bypass it with `--no-verify`.
+- An untracked file can still satisfy a local import, but `Required` checks a clean checkout, so commit or remove every file your imports need.
+- Prefer lint and type checks over tests. Add unit tests only for real logic, not for assertions that a mock was called.
+
 ## Validation
 - Run `npm run check`.
 - Run `npm run test:e2e` when you change networked flows or checkout behavior.
