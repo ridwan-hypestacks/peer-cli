@@ -37,6 +37,7 @@
   },
   "scripts": {
     "prebuild": "tsx scripts/generate-catalogs.ts",
+    "catalogs:check": "tsx scripts/generate-catalogs.ts --check",
     "build": "tsup",
     "dev": "tsx src/cli.ts",
     "start": "node dist/cli.cjs mcp --transport http --profile read-only --host 0.0.0.0",
@@ -46,7 +47,7 @@
     "test:e2e": "vitest run tests/e2e/",
     "lint": "eslint src/ tests/ scripts/ --no-error-on-unmatched-pattern --max-warnings 0",
     "typecheck": "tsc --noEmit",
-    "check": "npm run lint && npm run typecheck && npm run test:coverage && npm run build",
+    "check": "npm run lint && npm run typecheck && npm run test:coverage && npm run catalogs:check && npm run --ignore-scripts build",
     "audit": "npm audit --omit=dev",
     "prepare": "husky && npm run build",
     "prepack": "npm run check"
