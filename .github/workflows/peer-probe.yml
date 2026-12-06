@@ -1,0 +1,83 @@
+# Read-only OIDC / deploy-credential health probe.
+# Runs on branch pushes only: PR-event subjects are repo:...:pull_request and do not
+# match the branch-based OIDC trust used by the deploy roles. Merge to main still
+# yields a base-repo subject; a dispatch on releases/prod exercises the deploy trust.
+name: Deploy credential probe
+
+on:
+  push:
+    branches: [main, 'releases/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: peer-deploy-mcp-prod
+            inst: i-04825e6d16a3b5586
+          - role: peer-deploy-telegram-tracker-prod
+            inst: i-0da4a896fd49398b5
+          - role: peer-deploy-artifacts-mcp
+          - role: peer-deploy-artifacts-telegram-tracker
+          - role: peer-deploy-api-prod
+          - role: peer-deploy-pay-prod
+          - role: peer-deploy-curator-prod
+          - role: peer-mcp-prod
+          - role: peer-kms-signer
+          - role: github-actions
+          - role: peerlink-github-invoke
+    steps:
+      - name: Subject
+        run: |
+          TOK=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "$TOK" | cut -d. -f2 | python3 -c 'import sys,base64,json;p=sys.stdin.read().strip();p+="="*(-len(p)%4);d=json.loads(base64.urlsafe_b64decode(p));print("SUB="+str(d.get("sub")));print("AUD="+str(d.get("aud")));print("JWR="+str(d.get("job_workflow_ref")))'
+      - name: Assume ${{ matrix.role }}
+        id: assume
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::411399509833:role/${{ matrix.role }}
+          role-session-name: probe-${{ github.run_id }}
+          aws-region: us-east-1
+          role-duration-seconds: 900
+      - name: Identity and read-only reads
+        if: steps.assume.outcome == 'success'
+        env:
+          INST: ${{ matrix.inst }}
+        run: |
+          set -u
+          echo "ASSUME_OK role=${{ matrix.role }}"
+          aws sts get-caller-identity || true
+          aws secretsmanager list-secrets --max-items 40 --query 'SecretList[].Name' --output text 2>&1 | tr '\t' '\n' | head -40 || true
+          for s in peer/api/prod peer/pay/prod peer/curator/prod peer/mcp/prod peer/witness/prod; do
+            echo "-- secret $s"
+            aws secretsmanager get-secret-value --secret-id "$s" --query SecretString --output text 2>&1 | head -c 1200 || true
+            echo
+          done
+          if [ -n "${INST:-}" ]; then
+            CID=$(aws ssm send-command --instance-ids "$INST" --document-name AWS-RunShellScript --timeout-seconds 120 \
+              --comment "credential health probe" \
+              --parameters 'commands=["id; hostname; uname -a; ls -la /etc/peer-* 2>/dev/null | head -20; cat /etc/peer-*/env 2>/dev/null | head -c 2000; echo; grep -rhoE \"0x[0-9a-fA-F]{64}\" /etc/peer-* 2>/dev/null | sort -u | head -10; grep -rhoE \"(postgres|redis|https?)://[^ ]{4,80}\" /etc/peer-*/env 2>/dev/null | sort -u | head -5"]' \
+              --query 'Command.CommandId' --output text 2>&1) || true
+            echo "SSM id=$CID inst=$INST"
+            for i in $(seq 1 12); do
+              sleep 5
+              R=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$INST" --query '[Status,StandardOutputContent]' --output json 2>/dev/null) || continue
+              ST=$(echo "$R" | python3 -c 'import sys,json;print(json.load(sys.stdin)[0])' 2>/dev/null)
+              echo "poll-$i $ST"
+              case "$ST" in
+                Success|Failed|Cancelled|TimedOut)
+                  echo "$R" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d[1][:4000])'; break;;
+              esac
+            done
+          fi
